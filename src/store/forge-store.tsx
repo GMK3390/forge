@@ -6,10 +6,34 @@ import React, {
   useReducer,
   useEffect,
   useRef,
+  useState,
+  useCallback,
 } from 'react'
-import type { WeekData, DayData, TimeBlock, SpendEntry, AppMode } from '@/lib/types'
-import { makeDayData, getMonday, toISODate, getWeekDates, calcDayXP } from '@/lib/utils'
+import type {
+  WeekData,
+  DayData,
+  TimeBlock,
+  SpendEntry,
+  AppMode,
+  StreakData,
+  XPToast,
+} from '@/lib/types'
+import {
+  makeDayData,
+  getMonday,
+  toISODate,
+  getWeekDates,
+  calcDayXP,
+  calcDayProgress,
+} from '@/lib/utils'
 import { createClient } from '@/lib/supabase/client'
+import {
+  loadStreaks,
+  updateStreak,
+  MILESTONE_BONUSES,
+  MILESTONE_LABELS,
+} from '@/lib/streaks'
+import { METRIC_MAP } from '@/lib/metrics'
 
 interface ForgeState {
   week: WeekData
@@ -17,6 +41,7 @@ interface ForgeState {
   selectedDay: string | null
   weeklyBudget: number
   syncing: boolean
+  streaks: StreakData[]
 }
 
 type Action =
@@ -30,6 +55,9 @@ type Action =
   | { type: 'SET_BUDGET'; amount: number }
   | { type: 'NAVIGATE_WEEK'; direction: 'prev' | 'next'; savedWeek?: WeekData }
   | { type: 'SET_SYNCING'; syncing: boolean }
+  | { type: 'SET_STREAKS'; streaks: StreakData[] }
+  | { type: 'UPDATE_STREAK'; streak: StreakData }
+  | { type: 'ADD_BONUS_XP'; amount: number }
 
 function makeWeek(weekStart: Date, budget: number): WeekData {
   const dates = getWeekDates(weekStart)
@@ -39,6 +67,7 @@ function makeWeek(weekStart: Date, budget: number): WeekData {
     weeklyBudget: budget,
     spendEntries: [],
     totalXP: 0,
+    bonusXP: 0,
   }
 }
 
@@ -48,8 +77,13 @@ function recalcWeekXP(week: WeekData): number {
 
 function reducer(state: ForgeState, action: Action): ForgeState {
   switch (action.type) {
-    case 'SET_WEEK':
-      return { ...state, week: action.week }
+    case 'SET_WEEK': {
+      const incoming = action.week
+      return {
+        ...state,
+        week: { ...incoming, bonusXP: incoming.bonusXP ?? 0 },
+      }
+    }
 
     case 'SET_MODE':
       return { ...state, mode: action.mode }
@@ -59,6 +93,22 @@ function reducer(state: ForgeState, action: Action): ForgeState {
 
     case 'SET_SYNCING':
       return { ...state, syncing: action.syncing }
+
+    case 'SET_STREAKS':
+      return { ...state, streaks: action.streaks }
+
+    case 'UPDATE_STREAK': {
+      const rest = state.streaks.filter(
+        (s) => s.metricId !== action.streak.metricId
+      )
+      return { ...state, streaks: [...rest, action.streak] }
+    }
+
+    case 'ADD_BONUS_XP':
+      return {
+        ...state,
+        week: { ...state.week, bonusXP: (state.week.bonusXP ?? 0) + action.amount },
+      }
 
     case 'UPDATE_BLOCK': {
       const days = state.week.days.map((day) => {
@@ -70,7 +120,11 @@ function reducer(state: ForgeState, action: Action): ForgeState {
         updated.xpEarned = calcDayXP(updated)
         return updated
       })
-      const week = { ...state.week, days, totalXP: recalcWeekXP({ ...state.week, days }) }
+      const week = {
+        ...state.week,
+        days,
+        totalXP: recalcWeekXP({ ...state.week, days }),
+      }
       return { ...state, week }
     }
 
@@ -84,7 +138,11 @@ function reducer(state: ForgeState, action: Action): ForgeState {
         updated.xpEarned = calcDayXP(updated)
         return updated
       })
-      const week = { ...state.week, days, totalXP: recalcWeekXP({ ...state.week, days }) }
+      const week = {
+        ...state.week,
+        days,
+        totalXP: recalcWeekXP({ ...state.week, days }),
+      }
       return { ...state, week }
     }
 
@@ -94,7 +152,9 @@ function reducer(state: ForgeState, action: Action): ForgeState {
     }
 
     case 'REMOVE_SPEND': {
-      const spendEntries = state.week.spendEntries.filter((e) => e.id !== action.id)
+      const spendEntries = state.week.spendEntries.filter(
+        (e) => e.id !== action.id
+      )
       return { ...state, week: { ...state.week, spendEntries } }
     }
 
@@ -107,13 +167,16 @@ function reducer(state: ForgeState, action: Action): ForgeState {
 
     case 'NAVIGATE_WEEK': {
       const current = new Date(state.week.weekStart)
-      current.setDate(current.getDate() + (action.direction === 'next' ? 7 : -7))
-      // Use cloud data if available, else localStorage, else fresh week
+      current.setDate(
+        current.getDate() + (action.direction === 'next' ? 7 : -7)
+      )
       const localKey = `forge_week_${toISODate(current)}`
-      const localSaved = typeof window !== 'undefined' ? localStorage.getItem(localKey) : null
-      const week =
+      const localSaved =
+        typeof window !== 'undefined' ? localStorage.getItem(localKey) : null
+      const raw =
         action.savedWeek ??
         (localSaved ? JSON.parse(localSaved) : makeWeek(current, state.weeklyBudget))
+      const week = { bonusXP: 0, ...raw }
       return { ...state, week, selectedDay: null }
     }
 
@@ -126,6 +189,9 @@ interface ForgeContextValue {
   state: ForgeState
   dispatch: React.Dispatch<Action>
   currentDay: DayData | null
+  checkBlock: (date: string, block: TimeBlock) => void
+  toasts: XPToast[]
+  dismissToast: (id: string) => void
 }
 
 const ForgeContext = createContext<ForgeContextValue | null>(null)
@@ -147,16 +213,14 @@ async function loadWeekFromSupabase(weekStart: string): Promise<WeekData | null>
 
 async function saveWeekToSupabase(week: WeekData): Promise<void> {
   const supabase = createClient()
-  const { data: { user }, error: userError } = await supabase.auth.getUser()
-  if (userError) { console.error('[forge] auth error:', userError.message); return }
-  if (!user) { console.warn('[forge] no user session, skipping save'); return }
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return
 
   const { error } = await supabase.from('weeks').upsert(
     { user_id: user.id, week_start: week.weekStart, data: week },
     { onConflict: 'user_id,week_start' }
   )
-  if (error) console.error('[forge] upsert error:', error.message, error.details)
-  else console.log('[forge] saved week', week.weekStart)
+  if (error) console.error('[forge] upsert error:', error.message)
 }
 
 export function ForgeProvider({ children }: { children: React.ReactNode }) {
@@ -168,13 +232,27 @@ export function ForgeProvider({ children }: { children: React.ReactNode }) {
     selectedDay: null,
     weeklyBudget: 500,
     syncing: false,
+    streaks: [],
   })
 
-  // Load current week on mount — cloud first, localStorage fallback
+  const [toasts, setToasts] = useState<XPToast[]>([])
+
+  const addToast = useCallback((toast: XPToast) => {
+    setToasts((prev) => [...prev, toast])
+  }, [])
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id))
+  }, [])
+
+  // Load week + streaks on mount
   useEffect(() => {
     async function load() {
       dispatch({ type: 'SET_SYNCING', syncing: true })
-      const cloud = await loadWeekFromSupabase(state.week.weekStart)
+      const [cloud, streaks] = await Promise.all([
+        loadWeekFromSupabase(state.week.weekStart),
+        loadStreaks(),
+      ])
       if (cloud) {
         dispatch({ type: 'SET_WEEK', week: cloud })
       } else {
@@ -182,12 +260,13 @@ export function ForgeProvider({ children }: { children: React.ReactNode }) {
         const saved = localStorage.getItem(localKey)
         if (saved) dispatch({ type: 'SET_WEEK', week: JSON.parse(saved) })
       }
+      dispatch({ type: 'SET_STREAKS', streaks })
       dispatch({ type: 'SET_SYNCING', syncing: false })
     }
     load()
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Debounced sync: localStorage immediately, Supabase after 1s quiet
+  // Debounced sync to Supabase
   const syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const isFirstRender = useRef(true)
 
@@ -196,7 +275,6 @@ export function ForgeProvider({ children }: { children: React.ReactNode }) {
       isFirstRender.current = false
       return
     }
-
     const localKey = `forge_week_${state.week.weekStart}`
     localStorage.setItem(localKey, JSON.stringify(state.week))
 
@@ -210,12 +288,81 @@ export function ForgeProvider({ children }: { children: React.ReactNode }) {
     }
   }, [state.week])
 
+  // Handle block completion — updates streak + fires bonus XP toasts
+  const checkBlock = useCallback(
+    (date: string, block: TimeBlock) => {
+      dispatch({ type: 'UPDATE_BLOCK', date, block })
+
+      if (!block.completed || !block.metricId) return
+
+      // Calculate if this block makes the day 100% complete
+      const day = state.week.days.find((d) => d.date === date)
+
+      async function processStreaks() {
+        const metricLabel = METRIC_MAP[block.metricId!]?.label ?? block.metricId!
+
+        // Update metric streak
+        const { streak, newMilestones } = await updateStreak(block.metricId!, date)
+        dispatch({ type: 'UPDATE_STREAK', streak })
+
+        for (const milestone of newMilestones) {
+          const xp = MILESTONE_BONUSES[milestone]
+          dispatch({ type: 'ADD_BONUS_XP', amount: xp })
+          addToast({
+            id: `${Date.now()}-streak-${milestone}`,
+            xp,
+            message: `${MILESTONE_LABELS[milestone]} ${metricLabel} Streak!`,
+            isStreak: true,
+          })
+        }
+
+        // Check overall day completion
+        if (day) {
+          const updatedBlocks = day.blocks.map((b) =>
+            b.id === block.id ? block : b
+          )
+          const updatedDay = { ...day, blocks: updatedBlocks }
+          if (calcDayProgress(updatedDay) === 100) {
+            const { streak: overallStreak, newMilestones: overallMilestones } =
+              await updateStreak('overall', date)
+            dispatch({ type: 'UPDATE_STREAK', streak: overallStreak })
+
+            // Day complete bonus
+            dispatch({ type: 'ADD_BONUS_XP', amount: 25 })
+            addToast({
+              id: `${Date.now()}-day-complete`,
+              xp: 25,
+              message: 'Day Complete! 💯',
+              isStreak: false,
+            })
+
+            for (const milestone of overallMilestones) {
+              const xp = MILESTONE_BONUSES[milestone]
+              dispatch({ type: 'ADD_BONUS_XP', amount: xp })
+              addToast({
+                id: `${Date.now()}-overall-${milestone}`,
+                xp,
+                message: `${MILESTONE_LABELS[milestone]} Daily Streak!`,
+                isStreak: true,
+              })
+            }
+          }
+        }
+      }
+
+      processStreaks()
+    },
+    [state.week.days, addToast]
+  )
+
   const currentDay = state.selectedDay
     ? (state.week.days.find((d) => d.date === state.selectedDay) ?? null)
     : null
 
   return (
-    <ForgeContext.Provider value={{ state, dispatch, currentDay }}>
+    <ForgeContext.Provider
+      value={{ state, dispatch, currentDay, checkBlock, toasts, dismissToast }}
+    >
       {children}
     </ForgeContext.Provider>
   )

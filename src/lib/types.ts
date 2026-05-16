@@ -49,6 +49,21 @@ export interface WeekData {
   weeklyBudget: number
   spendEntries: SpendEntry[]
   totalXP: number
+  bonusXP: number // streak milestones + day complete bonuses
+}
+
+export interface StreakData {
+  metricId: string // metric ID or 'overall'
+  currentStreak: number
+  longestStreak: number
+  lastCompletedDate: string | null // YYYY-MM-DD
+}
+
+export interface XPToast {
+  id: string
+  xp: number
+  message: string
+  isStreak: boolean
 }
 
 export type AppMode = 'planning' | 'execution'

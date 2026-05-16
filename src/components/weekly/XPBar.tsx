@@ -20,7 +20,7 @@ export default function XPBar({ onSpendingOpen }: Props) {
   const [userMenuOpen, setUserMenuOpen] = useState(false)
   const router = useRouter()
 
-  const xp = week.totalXP
+  const xp = week.totalXP + (week.bonusXP ?? 0)
   const level = Math.floor(xp / LEVEL_XP) + 1
   const xpInLevel = xp % LEVEL_XP
   const pct = Math.round((xpInLevel / LEVEL_XP) * 100)

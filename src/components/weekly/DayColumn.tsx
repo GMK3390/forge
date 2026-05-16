@@ -20,14 +20,14 @@ interface Props {
 const VISIBLE_HOURS = Array.from({ length: 24 }, (_, i) => i)
 
 export default function DayColumn({ day, dateObj, isToday, onOpenDetail }: Props) {
-  const { state, dispatch } = useForge()
+  const { state, dispatch, checkBlock } = useForge()
   const [activeBlock, setActiveBlock] = useState<TimeBlock | null>(null)
 
   const pct = calcDayProgress(day)
   const xp = calcDayXP(day)
 
   function handleBlockSave(updated: TimeBlock) {
-    dispatch({ type: 'UPDATE_BLOCK', date: day.date, block: updated })
+    checkBlock(day.date, updated)
   }
 
   return (

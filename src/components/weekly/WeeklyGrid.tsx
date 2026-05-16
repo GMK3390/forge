@@ -9,9 +9,10 @@ import XPBar from './XPBar'
 import SpendingPanel from './SpendingPanel'
 import MetricLegend from './MetricLegend'
 import DayDetailPanel from './DayDetailPanel'
+import XPToastContainer from '@/components/ui/XPToast'
 
 export default function WeeklyGrid() {
-  const { state } = useForge()
+  const { state, toasts, dismissToast } = useForge()
   const [spendingOpen, setSpendingOpen] = useState(false)
   const [detailDate, setDetailDate] = useState<string | null>(null)
 
@@ -27,7 +28,6 @@ export default function WeeklyGrid() {
     : null
 
   function openDetail(date: string) {
-    // close spending if open, then open detail
     setSpendingOpen(false)
     setDetailDate((prev) => (prev === date ? null : date))
   }
@@ -42,10 +42,8 @@ export default function WeeklyGrid() {
       <XPBar onSpendingOpen={openSpending} />
 
       <div className="flex flex-1 overflow-hidden">
-        {/* Metric legend sidebar */}
-        <MetricLegend week={state.week} />
+        <MetricLegend />
 
-        {/* 7-column day grid */}
         <div className="flex flex-1 overflow-x-auto overflow-y-auto">
           <div
             className="grid min-w-max flex-1"
@@ -68,7 +66,6 @@ export default function WeeklyGrid() {
         </div>
       </div>
 
-      {/* Day detail panel */}
       <AnimatePresence>
         {detailDay && detailDateObj && (
           <DayDetailPanel
@@ -80,12 +77,13 @@ export default function WeeklyGrid() {
         )}
       </AnimatePresence>
 
-      {/* Spending panel */}
       <AnimatePresence>
         {spendingOpen && (
           <SpendingPanel onClose={() => setSpendingOpen(false)} />
         )}
       </AnimatePresence>
+
+      <XPToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   )
 }
