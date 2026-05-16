@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Zap, ChevronLeft, ChevronRight, DollarSign, LogOut, User, Loader2 } from 'lucide-react'
+import { Zap, ChevronLeft, ChevronRight, DollarSign, LogOut, User, Loader2, BarChart2 } from 'lucide-react'
 import { useForge } from '@/store/forge-store'
 import { createClient } from '@/lib/supabase/client'
 import { useRouter } from 'next/navigation'
@@ -10,11 +10,12 @@ import { toISODate } from '@/lib/utils'
 
 interface Props {
   onSpendingOpen: () => void
+  onSummaryOpen: () => void
 }
 
 const LEVEL_XP = 500
 
-export default function XPBar({ onSpendingOpen }: Props) {
+export default function XPBar({ onSpendingOpen, onSummaryOpen }: Props) {
   const { state, dispatch } = useForge()
   const { week, mode, syncing } = state
   const [userMenuOpen, setUserMenuOpen] = useState(false)
@@ -127,6 +128,15 @@ export default function XPBar({ onSpendingOpen }: Props) {
             </button>
           ))}
         </div>
+
+        {/* Summary button */}
+        <button
+          onClick={onSummaryOpen}
+          className="flex items-center gap-1.5 rounded-lg border border-blue-800/50 bg-blue-500/10 px-3 py-1.5 text-xs font-semibold text-blue-400 hover:bg-blue-500/20 transition-colors"
+        >
+          <BarChart2 size={13} />
+          Summary
+        </button>
 
         {/* Spending button */}
         <button
